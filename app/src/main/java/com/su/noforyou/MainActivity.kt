@@ -34,10 +34,10 @@ class MainActivity : Activity() {
             textSize = 20f
             text = getString(R.string.app_name)
         })
-        fun toggle(label: String, key: String) = Switch(this).apply {
+        fun toggle(label: String, key: String, default: Boolean = true) = Switch(this).apply {
             text = label
             textSize = 16f
-            isChecked = prefs.getBoolean(key, true)
+            isChecked = prefs.getBoolean(key, default)
             setPadding(0, pad / 2, 0, pad / 2)
             setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(key, on).apply() }
         }
@@ -60,6 +60,7 @@ class MainActivity : Activity() {
                 })
             }
         }
+        layout.addView(toggle("Block the whole app (everything black, all the time)", ForYouBlockerService.KEY_BLOCK_ALL, false))
         layout.addView(toggle("Black screen (hides the For You page)", ForYouBlockerService.KEY_BLACK))
         layout.addView(toggle("Redirect to Following", ForYouBlockerService.KEY_REDIRECT))
         layout.addView(picker(

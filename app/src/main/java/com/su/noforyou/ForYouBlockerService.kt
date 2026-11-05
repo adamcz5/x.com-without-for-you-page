@@ -53,7 +53,8 @@ class ForYouBlockerService : AccessibilityService() {
     private fun prefs() = getSharedPreferences(PREFS, MODE_PRIVATE)
     private fun black() = prefs().getBoolean(KEY_BLACK, true)
     private fun redirectOn() = prefs().getBoolean(KEY_REDIRECT, true)
-    private fun enabled() = black() || redirectOn()
+    private fun blockAll() = prefs().getBoolean(KEY_BLOCK_ALL, false)
+    private fun enabled() = black() || redirectOn() || blockAll()
     private fun openMs() = prefs().getInt(KEY_OPEN_SECONDS, DEFAULT_OPEN_SECONDS) * 1000L
     private fun backMs() = prefs().getInt(KEY_BACK_SECONDS, DEFAULT_BACK_SECONDS) * 1000L
 
@@ -118,6 +119,38 @@ class ForYouBlockerService : AccessibilityService() {
         startParams.clear()
     }
 
+    // ---- "block the whole app": everything black as long as X is on screen (the system buttons stay usable)
+    private var blockCover: View? = null
+
+    private fun showBlockAll() {
+        if (blockCover != null) return
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        var h = resources.displayMetrics.heightPixels
+        if (Build.VERSION.SDK_INT >= 30) {
+            val m = wm.currentWindowMetrics
+            h = m.bounds.height() - m.windowInsets.getInsets(android.view.WindowInsets.Type.navigationBars()).bottom
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, h,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.OPAQUE
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        val v = View(this).apply {
+            setBackgroundColor(Color.BLACK)
+            setOnTouchListener { _, _ -> true }
+        }
+        wm.addView(v, params)
+        blockCover = v
+    }
+
+    private fun removeBlockAll() {
+        val v = blockCover ?: return
+        (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(v)
+        blockCover = null
+    }
+
     private fun coverNow(want: Boolean) {
         if (want) showStartCover() else removeStartCover()
     }
@@ -163,6 +196,10 @@ class ForYouBlockerService : AccessibilityService() {
     private fun xOpened() {
         if (!enabled()) return
         inX = true
+        if (blockAll()) {      // block everything: black straight away, nothing else to do
+            showBlockAll()
+            return
+        }
         openedAt = System.currentTimeMillis()
         openUntil = openedAt + openMs()
         openRedirectPending = true
@@ -181,6 +218,7 @@ class ForYouBlockerService : AccessibilityService() {
         handler.removeCallbacks(openEnd)
         removeStartCover()
         removeOverlay()
+        removeBlockAll()
     }
 
     override fun onInterrupt() = removeOverlay()
@@ -190,15 +228,26 @@ class ForYouBlockerService : AccessibilityService() {
         handler.removeCallbacks(openEnd)
         removeOverlay()
         removeStartCover()
+        removeBlockAll()
         super.onDestroy()
     }
 
     private fun update() {
-        if (!enabled()) {      // both options off in the app
+        if (!enabled()) {      // everything off in the app
+            removeOverlay()
+            removeStartCover()
+            removeBlockAll()
+            return
+        }
+        if (blockAll()) {      // the whole app is black while X is on screen; the other options do not apply
+            val r = rootInActiveWindow
+            lastPackage = r?.packageName?.toString() ?: "(no window)"
+            if (r != null && r.packageName == X_PACKAGE) showBlockAll() else if (!inX) removeBlockAll()
             removeOverlay()
             removeStartCover()
             return
         }
+        removeBlockAll()      // switched off again
         val now = System.currentTimeMillis()
         val opening = now < openUntil
         val root = rootInActiveWindow
@@ -428,6 +477,7 @@ class ForYouBlockerService : AccessibilityService() {
         const val PREFS = "prefs"
         const val KEY_BLACK = "black"
         const val KEY_REDIRECT = "redirect"
+        const val KEY_BLOCK_ALL = "block_all"
         const val KEY_OPEN_SECONDS = "open_seconds"
         const val KEY_BACK_SECONDS = "back_seconds"
         const val DEFAULT_OPEN_SECONDS = 2
