@@ -24,6 +24,8 @@ import android.view.accessibility.AccessibilityNodeInfo
  *  - black screen (option): over the middle of the screen while the "For you" page is showing, and for a set time after X opens
  *  - redirect (option): taps "Following" a set time after X opens, and again a set time after you land on "For you"
  * "For you" is showing when its tab is the wider of the two tabs (the active tab carries the little dropdown arrow).
+ *  - lists: with extra list tabs next to For you / Following, the black screen only comes when For you itself is the active tab
+ *  - notifications: when X is opened from a notification nothing is covered for a few seconds; if X lands on the home page, the Notifications tab is tapped (option)
  * Nothing is stored or sent anywhere.
  */
 class ForYouBlockerService : AccessibilityService() {
@@ -34,13 +36,16 @@ class ForYouBlockerService : AccessibilityService() {
     private var overlayBounds = Rect()
 
     private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: android.content.Context?, intent: Intent?) = xClosed()      // locked: next time X shows counts as a fresh open
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_USER_PRESENT) { unlockAt = System.currentTimeMillis(); return }      // unlocked: the lock screen is not a notification
+            xClosed()      // locked: next time X shows counts as a fresh open
+        }
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_USER_PRESENT) })
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -54,6 +59,7 @@ class ForYouBlockerService : AccessibilityService() {
     private fun black() = prefs().getBoolean(KEY_BLACK, true)
     private fun redirectOn() = prefs().getBoolean(KEY_REDIRECT, true)
     private fun blockAll() = prefs().getBoolean(KEY_BLOCK_ALL, false)
+    private fun notifGo() = prefs().getBoolean(KEY_NOTIF_GO, true)
     private fun enabled() = black() || redirectOn() || blockAll()
     private fun openMs() = prefs().getInt(KEY_OPEN_SECONDS, DEFAULT_OPEN_SECONDS) * 1000L
     private fun backMs() = prefs().getInt(KEY_BACK_SECONDS, DEFAULT_BACK_SECONDS) * 1000L
@@ -163,6 +169,14 @@ class ForYouBlockerService : AccessibilityService() {
     private var openRedirectPending = false
     private var redirectAt = 0L             // when to tap Following (0 = nothing planned)
     private var holdOffUntil = 0L           // just after our tap: leave the cover as it is while the page switches
+    // opened from a notification: nothing is covered or redirected until [notifUntil]; the Notifications tab is tapped once the home page has been showing for a moment
+    private var sysUiAt = 0L                // last window change of the system UI (notification shade, heads-up banner)
+    private var otherAppAt = 0L             // last window change of any other app (launcher, ...)
+    private var xNotifAt = 0L               // X posted a notification
+    private var unlockAt = 0L
+    private var notifUntil = 0L
+    private var notifTapped = false
+    private var tabRowSince = 0L
 
     private val process = Runnable {
         pending = false
@@ -179,6 +193,12 @@ class ForYouBlockerService : AccessibilityService() {
         eventCount++
         val e = event ?: return
         val pkg = e.packageName?.toString()
+        val nowE = System.currentTimeMillis()
+        if (e.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED && pkg == X_PACKAGE) xNotifAt = nowE
+        if (pkg != null && e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (pkg.startsWith("com.android.systemui")) sysUiAt = nowE
+            else if (pkg != X_PACKAGE && !isIgnored(pkg)) otherAppAt = nowE
+        }
         if (pkg != null && e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !isIgnored(pkg)) {
             lastEventPackage = pkg
             if (pkg == X_PACKAGE) {
@@ -201,6 +221,23 @@ class ForYouBlockerService : AccessibilityService() {
             return
         }
         openedAt = System.currentTimeMillis()
+        // opened by tapping a notification (from the shade or a banner, not from the launcher or the lock screen)?
+        val viaShade = sysUiAt > otherAppAt && openedAt - sysUiAt < SHADE_WINDOW_MS && openedAt - unlockAt > UNLOCK_QUIET_MS
+        val viaBanner = xNotifAt > otherAppAt && openedAt - xNotifAt < BANNER_WINDOW_MS
+        notifTapped = false
+        tabRowSince = 0L
+        if (viaShade || viaBanner) {
+            lastOpen = if (viaShade) "from a notification (shade)" else "from a notification (banner)"
+            notifUntil = openedAt + NOTIF_WINDOW_MS
+            openUntil = 0L
+            openRedirectPending = false
+            redirectAt = 0L
+            holdOffUntil = 0L
+            handler.postDelayed(openEnd, NOTIF_SETTLE_MS + 100)
+            return
+        }
+        lastOpen = "normal"
+        notifUntil = 0L
         openUntil = openedAt + openMs()
         openRedirectPending = true
         redirectAt = 0L
@@ -213,6 +250,8 @@ class ForYouBlockerService : AccessibilityService() {
         inX = false
         tabTopMax = 0
         openUntil = 0L
+        notifUntil = 0L
+        tabRowSince = 0L
         openRedirectPending = false
         redirectAt = 0L
         handler.removeCallbacks(openEnd)
@@ -259,25 +298,26 @@ class ForYouBlockerService : AccessibilityService() {
             if (opening && !pending) { pending = true; handler.postDelayed(process, RECHECK_MS) }
             return
         }
-        val forYou = FOR_YOU.firstNotNullOfOrNull { findTab(root, it) }
+        val forYouNode = FOR_YOU.firstNotNullOfOrNull { n -> findTab(root, n)?.let { n to it } }
+        val forYou = forYouNode?.second
         val bounds = forYou?.let { n -> Rect().also { n.getBoundsInScreen(it) } }
-        val followingBounds = bounds?.let { row ->
-            FOLLOWING.firstNotNullOfOrNull { findFollowingInRow(root, it, row) }?.let { n -> Rect().also { n.getBoundsInScreen(it) } }
+        val followingHit = bounds?.let { row ->
+            FOLLOWING.firstNotNullOfOrNull { n -> findFollowingInRow(root, n, row)?.let { n to it } }
         }
-        // "For you" is the page showing when its tab is the wider one, Following when that one is; null = cannot tell
-        val forYouShowing: Boolean? =
-            if (bounds != null && followingBounds != null) {
-                val d = bounds.width() - followingBounds.width()
-                when {
-                    d > TAB_WIDTH_MARGIN -> true
-                    d < -TAB_WIDTH_MARGIN -> false
-                    else -> null
-                }
-            } else null
+        val followingBounds = followingHit?.second?.let { n -> Rect().also { n.getBoundsInScreen(it) } }
+        val forYouText = if (bounds != null && forYouNode != null) textBoundsIn(root, forYouNode.first, bounds) else null
+        val followingText = if (followingBounds != null && followingHit != null) textBoundsIn(root, followingHit.first, followingBounds) else null
+        // "For you" is the page showing when its tab is the active one, Following when that one is; null = cannot tell
+        val forYouShowing: Boolean? = when {
+            forYou != null && forYou.isSelected -> true.also { lastJudge = "selected flag" }
+            followingHit?.second?.isSelected == true -> false.also { lastJudge = "selected flag" }
+            else -> judge(bounds, forYouText, followingBounds, followingText)
+        }
         if (now - lastDumpAt > DUMP_EVERY_MS) {      // keep a readable copy of what X shows, for the in-app report
             lastDumpAt = now
             lastReport = "For you tab found: ${forYou != null}\n" +
-                "Tab widths: For you=${bounds?.width()} Following=${followingBounds?.width()} (the wider one is the active tab)\n" +
+                "Tab widths: For you=${bounds?.width()} (text ${forYouText?.width()}) Following=${followingBounds?.width()} (text ${followingText?.width()}); verdict: $lastJudge\n" +
+                "X was opened: $lastOpen\n" +
                 "For you page showing: ${forYouShowing ?: "unknown"}\n\n" +
                 "NODES MENTIONING For you / Following:\n" + scanTabs(root) + "\nALL TEXT ON SCREEN:\n" + dump(root)
         }
@@ -285,11 +325,27 @@ class ForYouBlockerService : AccessibilityService() {
         // the tab row is fully on screen (not scrolled away): only then can we tap Following, and only then the black catches touches
         val headerOn = followingBounds != null && followingBounds.top >= 0
 
+        // opened from a notification: leave X alone for a few seconds; if it lands on the home page, go to the Notifications tab (option)
+        if (now < notifUntil) {
+            removeStartCover()
+            removeOverlay()
+            val rowSeen = bounds != null && followingBounds != null
+            if (!rowSeen) tabRowSince = 0L else if (tabRowSince == 0L) tabRowSince = now
+            if (rowSeen && notifGo() && !notifTapped && now - tabRowSince >= NOTIF_SETTLE_MS) {
+                notifTapped = true
+                tapNotifications()
+                notifUntil = now + AFTER_NOTIF_TAP_MS
+            }
+            if (!pending) { pending = true; handler.postDelayed(process, RECHECK_MS) }
+            return
+        }
+
         // black screen: only while the For you page is showing (or, just after X opened, while we cannot tell yet)
         if (forYouShowing == false) openRedirectPending = false      // X opened straight on Following: nothing to do
         if (now >= holdOffUntil) coverNow(black() && (forYouShowing == true || (opening && forYouShowing == null && now - openedAt >= OPEN_GRACE_MS)))
 
         setCoversTouchable(headerOn)
+        if (forYouShowing == true && bounds != null) fitTabCover(bounds, followingBounds)      // only the For you tab itself is hidden, Following and the lists stay visible
 
         // redirect
         if (redirectOn()) {
@@ -323,6 +379,72 @@ class ForYouBlockerService : AccessibilityService() {
         holdOffUntil = now + HOLD_OFF_MS
         tapFollowing()
         handler.postDelayed(hideStartCover, AFTER_TAP_MS)      // show the screen again once Following is up
+    }
+
+    /**
+     * Which tab is the active one? The active tab carries a little dropdown arrow, so its view is wider than its own text.
+     * (Comparing whole tab widths no longer works: with list tabs the row scrolls and every tab is as wide as its text.)
+     * true = For you, false = Following or one of the lists, null = cannot tell.
+     */
+    private fun judge(fy: Rect?, fyText: Rect?, fo: Rect?, foText: Rect?): Boolean? {
+        if (fy == null || fo == null) { lastJudge = "tabs not found"; return null }
+        if (fyText != null && foText != null) {
+            val dFy = fy.width() - fyText.width()
+            val dFo = fo.width() - foText.width()
+            val d = dFy - dFo
+            lastJudge = "extra width For you=$dFy Following=$dFo"
+            return when {
+                d > TAB_WIDTH_MARGIN -> true
+                d < -TAB_WIDTH_MARGIN -> false
+                else -> false      // neither tab carries the arrow: a list tab is the active one
+            }
+        }
+        val d = fy.width() - fo.width()
+        lastJudge = "tab widths differ by $d (text not separate)"
+        return when {
+            d > TAB_WIDTH_MARGIN -> true
+            d < -TAB_WIDTH_MARGIN -> false
+            else -> null
+        }
+    }
+
+    /** The text of a tab on its own (smaller than the tab view), or null when the tab view is the only node. */
+    private fun textBoundsIn(root: AccessibilityNodeInfo, name: String, tab: Rect): Rect? =
+        findNodes(root, name, onlyVisible = false)
+            .map { n -> Rect().also { n.getBoundsInScreen(it) } }
+            .filter { it.centerY() in tab.top..tab.bottom && it.centerX() in tab.left..tab.right }
+            .minByOrNull { it.width() * it.height() }
+            ?.takeIf { it.width() < tab.width() - 2 }
+
+    /** Black only over the For you tab itself (as wide as the tab), so Following and the list tabs next to it stay usable. */
+    private fun fitTabCover(forYou: Rect, following: Rect?) {
+        if (startCovers.isEmpty()) return
+        val screenW = resources.displayMetrics.widthPixels
+        val left = forYou.left.coerceIn(0, screenW)
+        val right = (if (following != null && following.left > forYou.left) minOf(forYou.right, following.left) else forYou.right).coerceIn(left, screenW)
+        val w = right - left
+        if (w < 10) return
+        val p = startParams[0]
+        if (p.x == left && p.width == w) return
+        p.x = left
+        p.width = w
+        (getSystemService(WINDOW_SERVICE) as WindowManager).updateViewLayout(startCovers[0], p)
+    }
+
+    /** Tap the Notifications icon of the bottom menu. */
+    private fun tapNotifications() {
+        val root = rootInActiveWindow
+        val minTop = resources.displayMetrics.heightPixels * 0.8
+        var node: AccessibilityNodeInfo? = null
+        if (root != null && root.packageName == X_PACKAGE) {
+            node = NOTIFICATIONS.firstNotNullOfOrNull { n ->
+                findNodes(root, n, onlyVisible = false).firstOrNull { Rect().also { r -> it.getBoundsInScreen(r) }.top > minTop }
+            }
+        }
+        var target = node
+        while (target != null && !target.isClickable) target = target.parent
+        if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { lastTap = "Notifications tab: clicked"; return }
+        lastTap = "Notifications tab: not found, nothing tapped"
     }
 
     /** Tap "Following": where X says it is, or (if X cannot be read) where it sits on this phone's screen. */
@@ -480,6 +602,9 @@ class ForYouBlockerService : AccessibilityService() {
         const val KEY_BLOCK_ALL = "block_all"
         const val KEY_OPEN_SECONDS = "open_seconds"
         const val KEY_BACK_SECONDS = "back_seconds"
+        const val KEY_NOTIF_GO = "notif_go"
+        @Volatile var lastJudge = "-"
+        @Volatile var lastOpen = "-"
         const val DEFAULT_OPEN_SECONDS = 2
         const val DEFAULT_BACK_SECONDS = 1
         private const val DUMP_EVERY_MS = 1500L
@@ -499,5 +624,12 @@ class ForYouBlockerService : AccessibilityService() {
         private const val HOLD_OFF_MS = 900L
         private const val RECHECK_MS = 250L
         private const val AFTER_TAP_MS = 700L
+        private const val SHADE_WINDOW_MS = 4000L         // X opened within this time after the notification shade / a banner changed
+        private const val BANNER_WINDOW_MS = 8000L        // ... or this time after X posted a notification
+        private const val UNLOCK_QUIET_MS = 3000L         // unlocking the phone shows the system UI too: not a notification
+        private const val NOTIF_WINDOW_MS = 6000L         // opened from a notification: leave X alone this long
+        private const val NOTIF_SETTLE_MS = 1200L         // the home page must have been showing this long before we go to Notifications
+        private const val AFTER_NOTIF_TAP_MS = 3000L
+        private val NOTIFICATIONS = listOf("Notifications", "Oznámení", "Upozornenia", "Benachrichtigungen", "Powiadomienia", "Notificaciones", "Notifications", "Notifiche", "Notificações", "Meldingen")
     }
 }

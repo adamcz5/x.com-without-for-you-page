@@ -63,6 +63,7 @@ class MainActivity : Activity() {
         layout.addView(toggle("Block the whole app (everything black, all the time)", ForYouBlockerService.KEY_BLOCK_ALL, false))
         layout.addView(toggle("Black screen (hides the For You page)", ForYouBlockerService.KEY_BLACK))
         layout.addView(toggle("Redirect to Following", ForYouBlockerService.KEY_REDIRECT))
+        layout.addView(toggle("Opened from a notification: don't black out; if X lands on the home page, go to Notifications", ForYouBlockerService.KEY_NOTIF_GO))
         layout.addView(picker(
             { "After opening X, wait $it s, then go to Following" },
             ForYouBlockerService.KEY_OPEN_SECONDS, ForYouBlockerService.DEFAULT_OPEN_SECONDS, 15
