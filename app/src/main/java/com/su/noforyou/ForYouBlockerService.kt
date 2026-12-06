@@ -114,7 +114,6 @@ class ForYouBlockerService : AccessibilityService() {
         // black over the middle only (profile / X logo row and bottom menu stay visible); the right half of the tab row stays free for "Following"
         addCover(wm, 0, top, (size.width() * LEFT_SHARE).toInt(), tabRowBottom - top)
         addCover(wm, 0, tabRowBottom, WindowManager.LayoutParams.MATCH_PARENT, bottom - tabRowBottom)
-        handler.postDelayed(hideStartCover, COVER_MAX_MS)      // never stay black for long, whatever happens
     }
 
     private fun removeStartCover() {
@@ -157,8 +156,13 @@ class ForYouBlockerService : AccessibilityService() {
         blockCover = null
     }
 
+    /** The black is on a short lease: every check that still wants it renews it, so if checks ever stop it disappears by itself. */
     private fun coverNow(want: Boolean) {
-        if (want) showStartCover() else removeStartCover()
+        if (want) {
+            showStartCover()
+            handler.removeCallbacks(hideStartCover)
+            handler.postDelayed(hideStartCover, COVER_LEASE_MS)
+        } else removeStartCover()
     }
 
     // ---- when to do what
@@ -183,6 +187,10 @@ class ForYouBlockerService : AccessibilityService() {
         update()
     }
     private val openEnd = Runnable { update() }
+    private val closeCheck = Runnable {
+        val r = rootInActiveWindow
+        if (inX && (r == null || r.packageName != X_PACKAGE)) xClosed()
+    }
 
     /** Windows that can appear on top of X without X being left (our own covers, the status bar, the keyboard). */
     private fun isIgnored(pkg: String) =
@@ -204,7 +212,8 @@ class ForYouBlockerService : AccessibilityService() {
             if (pkg == X_PACKAGE) {
                 if (!inX) xOpened()
             } else if (inX) {
-                xClosed()
+                handler.removeCallbacks(closeCheck)
+                handler.postDelayed(closeCheck, 500)      // a short-lived window of another app (drawer, share sheet, ...) is not leaving X
             }
         }
         if (pending) return
@@ -255,6 +264,7 @@ class ForYouBlockerService : AccessibilityService() {
         openRedirectPending = false
         redirectAt = 0L
         handler.removeCallbacks(openEnd)
+        handler.removeCallbacks(closeCheck)
         removeStartCover()
         removeOverlay()
         removeBlockAll()
@@ -311,6 +321,8 @@ class ForYouBlockerService : AccessibilityService() {
         val forYouShowing: Boolean? = when {
             forYou != null && forYou.isSelected -> true.also { lastJudge = "selected flag" }
             followingHit?.second?.isSelected == true -> false.also { lastJudge = "selected flag" }
+            // the home tab row is there (its "Add tab" button) but For you / Following are not in it: a list is showing
+            forYou == null && ADD_TAB.any { findNodes(root, it, onlyVisible = false).isNotEmpty() } -> false.also { lastJudge = "list page (tab row without For you)" }
             // the tab row is scrolled to a list (For you / Following partly or fully off screen): not the For you page
             bounds != null && followingBounds != null &&
                 (bounds.left < 0 || followingBounds.right > resources.displayMetrics.widthPixels) -> false.also { lastJudge = "tab row scrolled away (a list is showing)" }
@@ -623,7 +635,7 @@ class ForYouBlockerService : AccessibilityService() {
         private const val OPEN_GRACE_MS = 250L       // X opening straight on Following: no black screen within this time
         private const val MOVED_PX = 6
         private const val TAB_WIDTH_MARGIN = 15
-        private const val COVER_MAX_MS = 60000L
+        private const val COVER_LEASE_MS = 1200L      // the black disappears this long after the last check that wanted it
         private const val HOLD_OFF_MS = 900L
         private const val RECHECK_MS = 250L
         private const val AFTER_TAP_MS = 700L
@@ -633,6 +645,7 @@ class ForYouBlockerService : AccessibilityService() {
         private const val NOTIF_WINDOW_MS = 6000L         // opened from a notification: leave X alone this long
         private const val NOTIF_SETTLE_MS = 1200L         // the home page must have been showing this long before we go to Notifications
         private const val AFTER_NOTIF_TAP_MS = 3000L
+        private val ADD_TAB = listOf("Add tab", "Přidat kartu", "Pridať kartu", "Registerkarte hinzufügen", "Dodaj kartę", "Añadir pestaña", "Ajouter un onglet", "Aggiungi scheda", "Adicionar guia", "Tabblad toevoegen")
         private val NOTIFICATIONS = listOf("Notifications", "Oznámení", "Upozornenia", "Benachrichtigungen", "Powiadomienia", "Notificaciones", "Notifications", "Notifiche", "Notificações", "Meldingen")
     }
 }
