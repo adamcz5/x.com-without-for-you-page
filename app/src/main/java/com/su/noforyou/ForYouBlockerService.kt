@@ -295,7 +295,7 @@ class ForYouBlockerService : AccessibilityService() {
             removeOverlay()
             tabTopMax = 0
             if (inX && now >= holdOffUntil) coverNow(black() && opening && now - openedAt >= OPEN_GRACE_MS)      // cannot read X yet: after a short grace time assume the worst
-            if (opening && !pending) { pending = true; handler.postDelayed(process, RECHECK_MS) }
+            if ((opening || startCovers.isNotEmpty() || overlay != null) && !pending) { pending = true; handler.postDelayed(process, RECHECK_MS) }
             return
         }
         val forYouNode = FOR_YOU.firstNotNullOfOrNull { n -> findTab(root, n)?.let { n to it } }
@@ -311,6 +311,9 @@ class ForYouBlockerService : AccessibilityService() {
         val forYouShowing: Boolean? = when {
             forYou != null && forYou.isSelected -> true.also { lastJudge = "selected flag" }
             followingHit?.second?.isSelected == true -> false.also { lastJudge = "selected flag" }
+            // the tab row is scrolled to a list (For you / Following partly or fully off screen): not the For you page
+            bounds != null && followingBounds != null &&
+                (bounds.left < 0 || followingBounds.right > resources.displayMetrics.widthPixels) -> false.also { lastJudge = "tab row scrolled away (a list is showing)" }
             else -> judge(bounds, forYouText, followingBounds, followingText)
         }
         if (now - lastDumpAt > DUMP_EVERY_MS) {      // keep a readable copy of what X shows, for the in-app report
@@ -368,7 +371,7 @@ class ForYouBlockerService : AccessibilityService() {
         if (bounds != null && bounds.top > tabTopMax) tabTopMax = bounds.top
         if (bounds == null || forYouShowing != true || bounds.top < tabTopMax - MOVED_PX) removeOverlay() else showOverlay(bounds)
 
-        if ((opening || redirectAt != 0L || openRedirectPending) && !pending) {      // come back while a timer runs
+        if ((opening || redirectAt != 0L || openRedirectPending || startCovers.isNotEmpty() || overlay != null) && !pending) {      // come back while a timer runs or a black cover is up (X does not always send an event when the page changes)
             pending = true
             handler.postDelayed(process, RECHECK_MS)
         }
