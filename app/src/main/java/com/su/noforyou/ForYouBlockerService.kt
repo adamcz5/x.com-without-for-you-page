@@ -123,6 +123,7 @@ class ForYouBlockerService : AccessibilityService() {
         // black over the middle only (profile / X logo row and bottom menu stay visible); the right half of the tab row stays free for "Following"
         addCover(wm, 0, top, (size.width() * LEFT_SHARE).toInt(), tabRowBottom - top)
         addCover(wm, 0, tabRowBottom, WindowManager.LayoutParams.MATCH_PARENT, bottom - tabRowBottom)
+        raiseFeedback()
     }
 
     private fun removeStartCover() {
@@ -158,6 +159,7 @@ class ForYouBlockerService : AccessibilityService() {
         }
         wm.addView(v, params)
         blockCover = v
+        raiseFeedback()
     }
 
     private fun removeBlockAll() {
@@ -214,6 +216,12 @@ class ForYouBlockerService : AccessibilityService() {
         ).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
         wm.addView(box, params)
         feedback = box
+    }
+
+    /** Newest window is on top: after a black cover is added the buttons are added again so they stay above it. */
+    private fun raiseFeedback() {
+        removeFeedback()
+        if (inX) showFeedback()
     }
 
     private fun removeFeedback() {
@@ -335,6 +343,7 @@ class ForYouBlockerService : AccessibilityService() {
     private fun xOpened() {
         if (!enabled()) return
         inX = true
+        showFeedback()
         if (blockAll()) {      // block everything: black straight away, nothing else to do
             showBlockAll()
             return
@@ -417,6 +426,7 @@ class ForYouBlockerService : AccessibilityService() {
         if (root == null || root.packageName != X_PACKAGE) {
             removeOverlay()
             tabTopMax = 0
+            if (inX) showFeedback()
             if (inX && now >= holdOffUntil) coverNow(black() && opening && now - openedAt >= OPEN_GRACE_MS)      // cannot read X yet: after a short grace time assume the worst
             if ((opening || startCovers.isNotEmpty() || overlay != null) && !pending) { pending = true; handler.postDelayed(process, RECHECK_MS) }
             return
