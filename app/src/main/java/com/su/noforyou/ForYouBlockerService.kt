@@ -432,6 +432,10 @@ class ForYouBlockerService : AccessibilityService() {
             return
         }
         showFeedback()
+        // which page is it? X names its pages internally (scaffold_home_tabbed = Home; NotificationTabbed, PostDetail, ... = anything else)
+        val ids = pageIds(root)
+        val idsKnown = "MainLanding" in ids
+        val onHome = "scaffold_home_tabbed" in ids
         val forYouNode = FOR_YOU.firstNotNullOfOrNull { n -> findTab(root, n)?.let { n to it } }
         val forYou = forYouNode?.second
         val bounds = forYou?.let { n -> Rect().also { n.getBoundsInScreen(it) } }
@@ -443,6 +447,7 @@ class ForYouBlockerService : AccessibilityService() {
         val followingText = if (followingBounds != null && followingHit != null) textBoundsIn(root, followingHit.first, followingBounds) else null
         // "For you" is the page showing when its tab is the active one, Following when that one is; null = cannot tell
         val forYouShowing: Boolean? = when {
+            idsKnown && !onHome -> false.also { lastJudge = "not the Home page (${ids.filter { it != "MainLanding" }.take(2).joinToString()})" }
             forYou != null && forYou.isSelected -> true.also { lastJudge = "selected flag" }
             followingHit?.second?.isSelected == true -> false.also { lastJudge = "selected flag" }
             // the home tab row is there (its "Add tab" button) but For you / Following are not in it: a list is showing
@@ -524,6 +529,18 @@ class ForYouBlockerService : AccessibilityService() {
         holdOffUntil = now + HOLD_OFF_MS
         tapFollowing()
         handler.postDelayed(hideStartCover, AFTER_TAP_MS)      // show the screen again once Following is up
+    }
+
+    /** Internal view ids near the top of X's tree (the page containers). */
+    private fun pageIds(root: AccessibilityNodeInfo): Set<String> {
+        val out = HashSet<String>()
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 6) return
+            n.viewIdResourceName?.substringAfter(":id/")?.let { out.add(it) }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        return out
     }
 
     /**
