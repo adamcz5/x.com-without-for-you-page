@@ -294,6 +294,7 @@ class ForYouBlockerService : AccessibilityService() {
     private var notifUntil = 0L
     private var notifTapped = false
     private var tabRowSince = 0L
+    private var lastTab: Boolean? = null     // last known active tab on Home: true = For you, false = another tab
 
     private val process = Runnable {
         pending = false
@@ -354,6 +355,7 @@ class ForYouBlockerService : AccessibilityService() {
         val viaBanner = xNotifAt > otherAppAt && openedAt - xNotifAt < BANNER_WINDOW_MS
         notifTapped = false
         tabRowSince = 0L
+        lastTab = null
         if (viaShade || viaBanner) {
             lastOpen = if (viaShade) "from a notification (shade)" else "from a notification (banner)"
             notifUntil = openedAt + NOTIF_WINDOW_MS
@@ -380,6 +382,7 @@ class ForYouBlockerService : AccessibilityService() {
         openUntil = 0L
         notifUntil = 0L
         tabRowSince = 0L
+        lastTab = null
         openRedirectPending = false
         redirectAt = 0L
         handler.removeCallbacks(openEnd)
@@ -446,7 +449,7 @@ class ForYouBlockerService : AccessibilityService() {
         val forYouText = if (bounds != null && forYouNode != null) textBoundsIn(root, forYouNode.first, bounds) else null
         val followingText = if (followingBounds != null && followingHit != null) textBoundsIn(root, followingHit.first, followingBounds) else null
         // "For you" is the page showing when its tab is the active one, Following when that one is; null = cannot tell
-        val forYouShowing: Boolean? = when {
+        val liveShowing: Boolean? = when {
             idsKnown && !onHome -> false.also { lastJudge = "not the Home page (${ids.filter { it != "MainLanding" }.take(2).joinToString()})" }
             forYou != null && forYou.isSelected -> true.also { lastJudge = "selected flag" }
             followingHit?.second?.isSelected == true -> false.also { lastJudge = "selected flag" }
@@ -457,6 +460,13 @@ class ForYouBlockerService : AccessibilityService() {
                 (bounds.left < 0 || followingBounds.right > resources.displayMetrics.widthPixels) -> false.also { lastJudge = "tab row scrolled away (a list is showing)" }
             else -> judge(bounds, forYouText, followingBounds, followingText)
         }
+        // memory: the tab row disappears when the header scrolls away, but the active tab cannot change meanwhile
+        val tabRowSeen = bounds != null || followingBounds != null
+        if (idsKnown && !onHome) lastTab = null                       // left the Home page: forget
+        else if (liveShowing != null && (tabRowSeen || lastTab == null)) lastTab = liveShowing
+        val forYouShowing: Boolean? =
+            if (liveShowing == null && !tabRowSeen && onHome && lastTab != null) lastTab.also { lastJudge = "remembered (header scrolled away): ${if (it == true) "For you" else "other tab"}" }
+            else liveShowing
         if (now - lastDumpAt > DUMP_EVERY_MS) {      // keep a readable copy of what X shows, for the in-app report
             lastDumpAt = now
             lastReport = "For you tab found: ${forYou != null}\n" +
