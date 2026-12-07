@@ -356,8 +356,9 @@ class ForYouBlockerService : AccessibilityService() {
         notifTapped = false
         tabRowSince = 0L
         lastTab = null
-        if (viaShade || viaBanner) {
-            lastOpen = if (viaShade) "from a notification (shade)" else "from a notification (banner)"
+        val viaLock = unlockAt > otherAppAt && openedAt - unlockAt < LOCK_WINDOW_MS      // unlocked straight into X: tapped on the lock screen
+        if (viaShade || viaBanner || viaLock) {
+            lastOpen = if (viaShade) "from a notification (shade)" else if (viaBanner) "from a notification (banner)" else "from a notification (lock screen)"
             notifUntil = openedAt + NOTIF_WINDOW_MS
             openUntil = 0L
             openRedirectPending = false
@@ -489,7 +490,7 @@ class ForYouBlockerService : AccessibilityService() {
         if (now < notifUntil) {
             removeStartCover()
             removeOverlay()
-            val rowSeen = bounds != null && followingBounds != null
+            val rowSeen = onHome || (bounds != null && followingBounds != null)      // the Home page is up
             if (!rowSeen) tabRowSince = 0L else if (tabRowSince == 0L) tabRowSince = now
             if (rowSeen && notifGo() && !notifTapped && now - tabRowSince >= NOTIF_SETTLE_MS) {
                 notifTapped = true
@@ -802,8 +803,9 @@ class ForYouBlockerService : AccessibilityService() {
         private const val SHADE_WINDOW_MS = 4000L         // X opened within this time after the notification shade / a banner changed
         private const val BANNER_WINDOW_MS = 8000L        // ... or this time after X posted a notification
         private const val UNLOCK_QUIET_MS = 3000L         // unlocking the phone shows the system UI too: not a notification
-        private const val NOTIF_WINDOW_MS = 6000L         // opened from a notification: leave X alone this long
-        private const val NOTIF_SETTLE_MS = 1200L         // the home page must have been showing this long before we go to Notifications
+        private const val LOCK_WINDOW_MS = 6000L          // X shown this soon after unlocking, with no other app in between
+        private const val NOTIF_WINDOW_MS = 12000L         // opened from a notification: leave X alone this long
+        private const val NOTIF_SETTLE_MS = 700L         // the home page must have been showing this long before we go to Notifications
         private const val AFTER_NOTIF_TAP_MS = 3000L
         private val ADD_TAB = listOf("Add tab", "Přidat kartu", "Pridať kartu", "Registerkarte hinzufügen", "Dodaj kartę", "Añadir pestaña", "Ajouter un onglet", "Aggiungi scheda", "Adicionar guia", "Tabblad toevoegen")
         private val NOTIFICATIONS = listOf("Notifications", "Oznámení", "Upozornenia", "Benachrichtigungen", "Powiadomienia", "Notificaciones", "Notifications", "Notifiche", "Notificações", "Meldingen")
