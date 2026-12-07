@@ -236,7 +236,8 @@ class ForYouBlockerService : AccessibilityService() {
         val now = System.currentTimeMillis()
         val m = resources.displayMetrics
         sb.append("===== ${ts()}  BUTTON: $label =====\n")
-        sb.append("build=${packageManager.getPackageInfo(packageName, 0).versionName} screen=${m.widthPixels}x${m.heightPixels}\n")
+        @Suppress("DEPRECATION") val buildNo = packageManager.getPackageInfo(packageName, 0).versionCode
+        sb.append("BUILD NUMBER=$buildNo (compare with Installed build in the app) screen=${m.widthPixels}x${m.heightPixels}\n")
         val wantsBlack = label.startsWith("BLACK")
         val isBlack = startCovers.isNotEmpty()
         sb.append("RESULT: ${if (wantsBlack == isBlack) "service was RIGHT" else if (isBlack) "service WRONG: black was shown but should not be" else "service WRONG: black was missing but should be shown"}\n")
@@ -480,10 +481,11 @@ class ForYouBlockerService : AccessibilityService() {
         // the tab row is fully on screen (not scrolled away): only then can we tap Following, and only then the black catches touches
         val headerOn = followingBounds != null && followingBounds.top >= 0
 
-        val traceKey = "$forYouShowing|$lastJudge|${now < openUntil}|${now < notifUntil}|${bounds != null}|${followingBounds != null}"
+        val pageName = ids.filter { it.isNotEmpty() && it[0].isUpperCase() || it.startsWith("scaffold") }.joinToString("+").ifEmpty { "?" }
+        val traceKey = "$pageName|$forYouShowing|$lastJudge|${now < openUntil}|${now < notifUntil}|${bounds != null}|${followingBounds != null}"
         if (traceKey != lastTraceKey) {
             lastTraceKey = traceKey
-            log(trace, "state: forYou=${forYouShowing ?: "unknown"} judge=[$lastJudge] opening=${now < openUntil} notif=${now < notifUntil} tabs=${bounds != null}/${followingBounds != null}")
+            log(trace, "state: page=$pageName forYou=${forYouShowing ?: "unknown"} judge=[$lastJudge] opening=${now < openUntil} notif=${now < notifUntil} tabs=${bounds != null}/${followingBounds != null}")
         }
 
         // opened from a notification: leave X alone for a few seconds; if it lands on the home page, go to the Notifications tab (option)
