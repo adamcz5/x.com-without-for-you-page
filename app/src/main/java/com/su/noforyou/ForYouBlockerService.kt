@@ -548,7 +548,7 @@ class ForYouBlockerService : AccessibilityService() {
     private fun pageIds(root: AccessibilityNodeInfo): Set<String> {
         val out = HashSet<String>()
         fun walk(n: AccessibilityNodeInfo?, depth: Int) {
-            if (n == null || depth > 6) return
+            if (n == null || depth > 40) return
             n.viewIdResourceName?.substringAfter(":id/")?.let { out.add(it) }
             for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
         }
