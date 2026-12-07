@@ -203,8 +203,8 @@ class ForYouBlockerService : AccessibilityService() {
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(btn("black SHOULD\nbe here", 0xCC1B7F2A.toInt(), "SHOULD be black now"))
-            addView(btn("black should\nNOT be here", 0xCCB3261E.toInt(), "should NOT be black now"))
+            addView(btn("BLACK\nhere", 0xCC1B7F2A.toInt(), "BLACK belongs here"))
+            addView(btn("NO black\nhere", 0xCCB3261E.toInt(), "NO black belongs here"))
         }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -229,7 +229,10 @@ class ForYouBlockerService : AccessibilityService() {
         val m = resources.displayMetrics
         sb.append("===== ${ts()}  BUTTON: $label =====\n")
         sb.append("build=${packageManager.getPackageInfo(packageName, 0).versionName} screen=${m.widthPixels}x${m.heightPixels}\n")
-        sb.append("black on screen NOW: ${startCovers.isNotEmpty()}")
+        val wantsBlack = label.startsWith("BLACK")
+        val isBlack = startCovers.isNotEmpty()
+        sb.append("RESULT: ${if (wantsBlack == isBlack) "service was RIGHT" else if (isBlack) "service WRONG: black was shown but should not be" else "service WRONG: black was missing but should be shown"}\n")
+        sb.append("black on screen NOW: $isBlack")
         startCovers.indices.forEach { i -> val p = startParams[i]; sb.append("  panel$i@x=${p.x},y=${p.y},w=${p.width},h=${p.height}") }
         sb.append("\nsmall box over tab: ${overlay != null} ${overlayBounds.toShortString()}\n")
         sb.append("inX=$inX opening=${now < openUntil} sinceOpen=${now - openedAt}ms notifPhase=${now < notifUntil} holdOff=${now < holdOffUntil} redirectIn=${if (redirectAt == 0L) "-" else (redirectAt - now).toString() + "ms"}\n")
