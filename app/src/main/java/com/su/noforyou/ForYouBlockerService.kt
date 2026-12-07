@@ -18,6 +18,13 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.Toast
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Keeps X on "Following". While the X app is in front:
@@ -59,6 +66,7 @@ class ForYouBlockerService : AccessibilityService() {
     private fun black() = prefs().getBoolean(KEY_BLACK, true)
     private fun redirectOn() = prefs().getBoolean(KEY_REDIRECT, true)
     private fun blockAll() = prefs().getBoolean(KEY_BLOCK_ALL, false)
+    private fun feedbackOn() = prefs().getBoolean(KEY_FEEDBACK, true)
     private fun notifGo() = prefs().getBoolean(KEY_NOTIF_GO, true)
     private fun enabled() = black() || redirectOn() || blockAll()
     private fun openMs() = prefs().getInt(KEY_OPEN_SECONDS, DEFAULT_OPEN_SECONDS) * 1000L
@@ -106,6 +114,7 @@ class ForYouBlockerService : AccessibilityService() {
 
     private fun showStartCover() {
         if (startCovers.isNotEmpty()) return
+        log(trace, "BLACK ON  (verdict=$lastJudge)")
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val size = if (Build.VERSION.SDK_INT >= 30) wm.currentWindowMetrics.bounds else Rect(0, 0, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
         val top = (size.height() * COVER_TOP).toInt()
@@ -118,6 +127,7 @@ class ForYouBlockerService : AccessibilityService() {
 
     private fun removeStartCover() {
         handler.removeCallbacks(hideStartCover)
+        if (startCovers.isNotEmpty()) log(trace, "BLACK OFF")
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
         for (v in startCovers) wm.removeView(v)
         startCovers.clear()
@@ -165,6 +175,98 @@ class ForYouBlockerService : AccessibilityService() {
         } else removeStartCover()
     }
 
+    // ---- feedback buttons: tell the service when the black is right or wrong; every tap saves a snapshot for the report
+    private var feedback: View? = null
+    private val trace = ArrayDeque<String>()      // what the service decided, newest last
+    private val evlog = ArrayDeque<String>()      // window / scroll events, newest last
+    private var lastTraceKey = ""
+    private var lastScrollLog = 0L
+
+    private fun ts(): String = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+    private fun log(dq: ArrayDeque<String>, line: String) {
+        dq.addLast("${ts()} $line")
+        while (dq.size > 40) dq.removeFirst()
+    }
+
+    private fun showFeedback() {
+        if (feedback != null || !feedbackOn()) return
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val d = resources.displayMetrics.density
+        fun btn(text: String, color: Int, label: String) = Button(this).apply {
+            this.text = text
+            textSize = 10f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(color)
+            setPadding((6 * d).toInt(), (2 * d).toInt(), (6 * d).toInt(), (2 * d).toInt())
+            minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+            setOnClickListener { recordFeedback(label) }
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(btn("black SHOULD\nbe here", 0xCC1B7F2A.toInt(), "SHOULD be black now"))
+            addView(btn("black should\nNOT be here", 0xCCB3261E.toInt(), "should NOT be black now"))
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+        wm.addView(box, params)
+        feedback = box
+    }
+
+    private fun removeFeedback() {
+        val v = feedback ?: return
+        try { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(v) } catch (e: Exception) { /* gone already */ }
+        feedback = null
+    }
+
+    /** Snapshot: what the service believes + everything X exposes on screen (with positions), appended to a file the app can copy. */
+    private fun recordFeedback(label: String) {
+        val sb = StringBuilder()
+        val now = System.currentTimeMillis()
+        val m = resources.displayMetrics
+        sb.append("===== ${ts()}  BUTTON: $label =====\n")
+        sb.append("build=${packageManager.getPackageInfo(packageName, 0).versionName} screen=${m.widthPixels}x${m.heightPixels}\n")
+        sb.append("black on screen NOW: ${startCovers.isNotEmpty()}")
+        startCovers.indices.forEach { i -> val p = startParams[i]; sb.append("  panel$i@x=${p.x},y=${p.y},w=${p.width},h=${p.height}") }
+        sb.append("\nsmall box over tab: ${overlay != null} ${overlayBounds.toShortString()}\n")
+        sb.append("inX=$inX opening=${now < openUntil} sinceOpen=${now - openedAt}ms notifPhase=${now < notifUntil} holdOff=${now < holdOffUntil} redirectIn=${if (redirectAt == 0L) "-" else (redirectAt - now).toString() + "ms"}\n")
+        sb.append("opened: $lastOpen | verdict: $lastJudge | settings: black=${black()} redirect=${redirectOn()} open=${openMs()}ms back=${backMs()}ms\n")
+        sb.append("--- what the service decided (oldest first)\n").append(trace.joinToString("\n")).append("\n")
+        sb.append("--- window / scroll events (oldest first)\n").append(evlog.joinToString("\n")).append("\n")
+        val root = rootInActiveWindow
+        sb.append("--- screen tree of ${root?.packageName ?: "(none)"}\n")
+        if (root != null) {
+            var count = 0
+            fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+                if (n == null || count >= 260) return
+                val t = n.text?.toString()?.take(40); val d = n.contentDescription?.toString()?.take(40)
+                val id = n.viewIdResourceName?.substringAfter(":id/")
+                if (!t.isNullOrBlank() || !d.isNullOrBlank() || id != null || n.isScrollable) {
+                    count++
+                    val b = Rect().also { n.getBoundsInScreen(it) }
+                    sb.append(" ".repeat(minOf(depth, 12))).append(n.className?.toString()?.substringAfterLast('.'))
+                        .append(" id=").append(id ?: "-").append(" t='").append(t ?: "").append("' d='").append(d ?: "")
+                        .append("' ").append(b.toShortString()).append(if (n.isVisibleToUser) "" else " HIDDEN")
+                        .append(if (n.isScrollable) " SCROLLABLE" else "").append(if (n.isSelected) " SELECTED" else "").append('\n')
+                }
+                for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+            }
+            walk(root, 0)
+        }
+        sb.append('\n')
+        try {
+            val f = File(filesDir, FEEDBACK_FILE)
+            f.appendText(sb.toString())
+            if (f.length() > FEEDBACK_MAX_BYTES) f.writeText(f.readText().takeLast((FEEDBACK_MAX_BYTES * 3 / 4).toInt()))
+            Toast.makeText(this, "Saved (${f.readText().split("=====").size / 2} in log)", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Could not save: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     // ---- when to do what
     private var inX = false
     private var tabTopMax = 0
@@ -206,6 +308,11 @@ class ForYouBlockerService : AccessibilityService() {
         if (pkg != null && e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             if (pkg.startsWith("com.android.systemui")) sysUiAt = nowE
             else if (pkg != X_PACKAGE && !isIgnored(pkg)) otherAppAt = nowE
+        }
+        if (pkg != null && e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) log(evlog, "WINDOW $pkg ${e.className?.toString()?.substringAfterLast('.')}")
+        if (e.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED && nowE - lastScrollLog > 700) {
+            lastScrollLog = nowE
+            log(evlog, "SCROLL ${e.className?.toString()?.substringAfterLast('.')} x=${e.scrollX} y=${e.scrollY}")
         }
         if (pkg != null && e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !isIgnored(pkg)) {
             lastEventPackage = pkg
@@ -268,6 +375,7 @@ class ForYouBlockerService : AccessibilityService() {
         removeStartCover()
         removeOverlay()
         removeBlockAll()
+        removeFeedback()
     }
 
     override fun onInterrupt() = removeOverlay()
@@ -278,6 +386,7 @@ class ForYouBlockerService : AccessibilityService() {
         removeOverlay()
         removeStartCover()
         removeBlockAll()
+        removeFeedback()
         super.onDestroy()
     }
 
@@ -286,6 +395,7 @@ class ForYouBlockerService : AccessibilityService() {
             removeOverlay()
             removeStartCover()
             removeBlockAll()
+            removeFeedback()
             return
         }
         if (blockAll()) {      // the whole app is black while X is on screen; the other options do not apply
@@ -308,6 +418,7 @@ class ForYouBlockerService : AccessibilityService() {
             if ((opening || startCovers.isNotEmpty() || overlay != null) && !pending) { pending = true; handler.postDelayed(process, RECHECK_MS) }
             return
         }
+        showFeedback()
         val forYouNode = FOR_YOU.firstNotNullOfOrNull { n -> findTab(root, n)?.let { n to it } }
         val forYou = forYouNode?.second
         val bounds = forYou?.let { n -> Rect().also { n.getBoundsInScreen(it) } }
@@ -339,6 +450,12 @@ class ForYouBlockerService : AccessibilityService() {
 
         // the tab row is fully on screen (not scrolled away): only then can we tap Following, and only then the black catches touches
         val headerOn = followingBounds != null && followingBounds.top >= 0
+
+        val traceKey = "$forYouShowing|$lastJudge|${now < openUntil}|${now < notifUntil}|${bounds != null}|${followingBounds != null}"
+        if (traceKey != lastTraceKey) {
+            lastTraceKey = traceKey
+            log(trace, "state: forYou=${forYouShowing ?: "unknown"} judge=[$lastJudge] opening=${now < openUntil} notif=${now < notifUntil} tabs=${bounds != null}/${followingBounds != null}")
+        }
 
         // opened from a notification: leave X alone for a few seconds; if it lands on the home page, go to the Notifications tab (option)
         if (now < notifUntil) {
@@ -618,6 +735,9 @@ class ForYouBlockerService : AccessibilityService() {
         const val KEY_OPEN_SECONDS = "open_seconds"
         const val KEY_BACK_SECONDS = "back_seconds"
         const val KEY_NOTIF_GO = "notif_go"
+        const val KEY_FEEDBACK = "feedback"
+        const val FEEDBACK_FILE = "feedback.txt"
+        const val FEEDBACK_MAX_BYTES = 300_000L
         @Volatile var lastJudge = "-"
         @Volatile var lastOpen = "-"
         const val DEFAULT_OPEN_SECONDS = 2

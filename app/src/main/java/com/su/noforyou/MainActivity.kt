@@ -63,6 +63,7 @@ class MainActivity : Activity() {
         layout.addView(toggle("Block the whole app (everything black, all the time)", ForYouBlockerService.KEY_BLOCK_ALL, false))
         layout.addView(toggle("Black screen (hides the For You page)", ForYouBlockerService.KEY_BLACK))
         layout.addView(toggle("Redirect to Following", ForYouBlockerService.KEY_REDIRECT))
+        layout.addView(toggle("Feedback buttons over X (tap when the black is right or wrong)", ForYouBlockerService.KEY_FEEDBACK))
         layout.addView(toggle("Opened from a notification: don't black out; if X lands on the home page, go to Notifications", ForYouBlockerService.KEY_NOTIF_GO))
         layout.addView(picker(
             { "After opening X, wait $it s, then go to Following" },
@@ -118,6 +119,20 @@ class MainActivity : Activity() {
                 val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("report", status.text.toString() + "\n\n" + report.text))
             }
+        })
+        val fbFile = { java.io.File(filesDir, ForYouBlockerService.FEEDBACK_FILE) }
+        layout.addView(Button(this).apply {
+            text = "Copy feedback log (button taps + snapshots)"
+            setOnClickListener {
+                val f = fbFile()
+                val txt = if (f.exists()) f.readText().takeLast(150_000) else "(no feedback yet)"
+                (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("feedback", txt))
+                text = "Copied ${txt.length} characters - tap to copy again"
+            }
+        })
+        layout.addView(Button(this).apply {
+            text = "Clear feedback log"
+            setOnClickListener { fbFile().delete(); android.widget.Toast.makeText(this@MainActivity, "Cleared", android.widget.Toast.LENGTH_SHORT).show() }
         })
         report = TextView(this).apply { textSize = 11f; setTextIsSelectable(true) }
         layout.addView(report)
