@@ -91,7 +91,22 @@ class ForYouBlockerService : AccessibilityService() {
         }
         val v = View(this).apply {
             setBackgroundColor(Color.BLACK)
-            setOnTouchListener { _, _ -> true }      // the page under the black cannot be scrolled or tapped
+            // the page under the black cannot be scrolled or tapped; a swipe from right to left moves on to Following
+            var downX = 0f; var downY = 0f
+            setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        val dx = e.rawX - downX
+                        val dy = e.rawY - downY
+                        if (dx < -resources.displayMetrics.density * 60 && Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                            log(trace, "swipe left on the black: going to Following")
+                            redirectNow(System.currentTimeMillis())
+                        }
+                    }
+                }
+                true
+            }
         }
         wm.addView(v, params)
         startCovers.add(v)
@@ -294,6 +309,8 @@ class ForYouBlockerService : AccessibilityService() {
     private var unlockAt = 0L
     private var notifUntil = 0L
     private var notifTapped = false
+    private var notifScrollTries = 0         // how often we scrolled the Notifications page up after landing on it
+    private var notifScrollAt = 0L
     private var tabRowSince = 0L
     private var lastTab: Boolean? = null     // last known active tab on Home: true = For you, false = another tab
 
@@ -355,6 +372,7 @@ class ForYouBlockerService : AccessibilityService() {
         val viaShade = sysUiAt > otherAppAt && openedAt - sysUiAt < SHADE_WINDOW_MS && openedAt - unlockAt > UNLOCK_QUIET_MS
         val viaBanner = xNotifAt > otherAppAt && openedAt - xNotifAt < BANNER_WINDOW_MS
         notifTapped = false
+        notifScrollTries = 0
         tabRowSince = 0L
         lastTab = null
         val viaLock = unlockAt > otherAppAt && openedAt - unlockAt < LOCK_WINDOW_MS      // unlocked straight into X: tapped on the lock screen
@@ -499,6 +517,14 @@ class ForYouBlockerService : AccessibilityService() {
                 tapNotifications()
                 notifUntil = now + AFTER_NOTIF_TAP_MS
             }
+            // on the Notifications page (landed there by itself or after our tap): scroll it to the very top
+            if ("NotificationTabbed" in ids && notifGo() && notifScrollTries < NOTIF_SCROLL_MAX && now - notifScrollAt >= NOTIF_SCROLL_GAP_MS) {
+                notifScrollAt = now
+                if (scrollToTop(root)) {
+                    notifScrollTries++
+                    notifUntil = maxOf(notifUntil, now + AFTER_NOTIF_TAP_MS)
+                } else notifScrollTries = NOTIF_SCROLL_MAX
+            }
             if (!pending) { pending = true; handler.postDelayed(process, RECHECK_MS) }
             return
         }
@@ -604,6 +630,24 @@ class ForYouBlockerService : AccessibilityService() {
         p.x = left
         p.width = w
         (getSystemService(WINDOW_SERVICE) as WindowManager).updateViewLayout(startCovers[0], p)
+    }
+
+    /** Scroll the biggest scrollable list on screen one page up; false if it is already at the top (or there is none). */
+    private fun scrollToTop(root: AccessibilityNodeInfo): Boolean {
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = 0
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 40) return
+            if (n.isScrollable && n.actionList.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD.id }) {
+                val r = Rect().also { n.getBoundsInScreen(it) }
+                if (r.width() * r.height() > bestArea) { bestArea = r.width() * r.height(); best = n }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        val ok = best?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) == true
+        log(trace, "Notifications page: scroll up -> $ok")
+        return ok
     }
 
     /** Tap the Notifications icon of the bottom menu. */
@@ -809,6 +853,8 @@ class ForYouBlockerService : AccessibilityService() {
         private const val NOTIF_WINDOW_MS = 12000L         // opened from a notification: leave X alone this long
         private const val NOTIF_SETTLE_MS = 700L         // the home page must have been showing this long before we go to Notifications
         private const val AFTER_NOTIF_TAP_MS = 3000L
+        private const val NOTIF_SCROLL_MAX = 25            // at most this many page-ups to reach the top of Notifications
+        private const val NOTIF_SCROLL_GAP_MS = 300L
         private val ADD_TAB = listOf("Add tab", "Přidat kartu", "Pridať kartu", "Registerkarte hinzufügen", "Dodaj kartę", "Añadir pestaña", "Ajouter un onglet", "Aggiungi scheda", "Adicionar guia", "Tabblad toevoegen")
         private val NOTIFICATIONS = listOf("Notifications", "Oznámení", "Upozornenia", "Benachrichtigungen", "Powiadomienia", "Notificaciones", "Notifications", "Notifiche", "Notificações", "Meldingen")
     }
