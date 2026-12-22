@@ -67,6 +67,7 @@ class ForYouBlockerService : AccessibilityService() {
     private fun redirectOn() = prefs().getBoolean(KEY_REDIRECT, true)
     private fun blockAll() = prefs().getBoolean(KEY_BLOCK_ALL, false)
     private fun feedbackOn() = prefs().getBoolean(KEY_FEEDBACK, true)
+    private fun blockFollowing() = prefs().getBoolean(KEY_BLOCK_FOLLOWING, true)
     private fun notifGo() = prefs().getBoolean(KEY_NOTIF_GO, true)
     private fun enabled() = black() || redirectOn() || blockAll()
     private fun openMs() = prefs().getInt(KEY_OPEN_SECONDS, DEFAULT_OPEN_SECONDS) * 1000L
@@ -260,7 +261,7 @@ class ForYouBlockerService : AccessibilityService() {
         startCovers.indices.forEach { i -> val p = startParams[i]; sb.append("  panel$i@x=${p.x},y=${p.y},w=${p.width},h=${p.height}") }
         sb.append("\nsmall box over tab: ${overlay != null} ${overlayBounds.toShortString()}\n")
         sb.append("inX=$inX opening=${now < openUntil} sinceOpen=${now - openedAt}ms notifPhase=${now < notifUntil} holdOff=${now < holdOffUntil} redirectIn=${if (redirectAt == 0L) "-" else (redirectAt - now).toString() + "ms"}\n")
-        sb.append("opened: $lastOpen | verdict: $lastJudge | settings: black=${black()} redirect=${redirectOn()} open=${openMs()}ms back=${backMs()}ms\n")
+        sb.append("opened: $lastOpen | verdict: $lastJudge | settings: black=${black()} redirect=${redirectOn()} blockFollowing=${blockFollowing()} open=${openMs()}ms back=${backMs()}ms\n")
         sb.append("--- what the service decided (oldest first)\n").append(trace.joinToString("\n")).append("\n")
         sb.append("--- window / scroll events (oldest first)\n").append(evlog.joinToString("\n")).append("\n")
         val root = rootInActiveWindow
@@ -312,6 +313,8 @@ class ForYouBlockerService : AccessibilityService() {
     private var notifScrollTries = 0         // how often we scrolled the Notifications page up after landing on it
     private var notifScrollAt = 0L
     private var tabRowSince = 0L
+    private var judgeKind = 0               // set by the tab check: 1 = For you is active, 2 = Following is active, 0 = something else
+    private var lastKind = 0
     private var lastTab: Boolean? = null     // last known active tab on Home: true = For you, false = another tab
 
     private val process = Runnable {
@@ -374,7 +377,7 @@ class ForYouBlockerService : AccessibilityService() {
         notifTapped = false
         notifScrollTries = 0
         tabRowSince = 0L
-        lastTab = null
+        lastTab = null; lastKind = 0
         val viaLock = unlockAt > otherAppAt && openedAt - unlockAt < LOCK_WINDOW_MS      // unlocked straight into X: tapped on the lock screen
         if (viaShade || viaBanner || viaLock) {
             lastOpen = if (viaShade) "from a notification (shade)" else if (viaBanner) "from a notification (banner)" else "from a notification (lock screen)"
@@ -402,7 +405,7 @@ class ForYouBlockerService : AccessibilityService() {
         openUntil = 0L
         notifUntil = 0L
         tabRowSince = 0L
-        lastTab = null
+        lastTab = null; lastKind = 0
         openRedirectPending = false
         redirectAt = 0L
         handler.removeCallbacks(openEnd)
@@ -469,10 +472,11 @@ class ForYouBlockerService : AccessibilityService() {
         val forYouText = if (bounds != null && forYouNode != null) textBoundsIn(root, forYouNode.first, bounds) else null
         val followingText = if (followingBounds != null && followingHit != null) textBoundsIn(root, followingHit.first, followingBounds) else null
         // "For you" is the page showing when its tab is the active one, Following when that one is; null = cannot tell
+        judgeKind = 0
         val liveShowing: Boolean? = when {
             idsKnown && !onHome -> false.also { lastJudge = "not the Home page (${ids.filter { it != "MainLanding" }.take(2).joinToString()})" }
-            forYou != null && forYou.isSelected -> true.also { lastJudge = "selected flag" }
-            followingHit?.second?.isSelected == true -> false.also { lastJudge = "selected flag" }
+            forYou != null && forYou.isSelected -> true.also { lastJudge = "selected flag"; judgeKind = 1 }
+            followingHit?.second?.isSelected == true -> false.also { lastJudge = "selected flag"; judgeKind = 2 }
             // the home tab row is there (its "Add tab" button) but For you / Following are not in it: a list is showing
             forYou == null && ADD_TAB.any { findNodes(root, it, onlyVisible = false).isNotEmpty() } -> false.also { lastJudge = "list page (tab row without For you)" }
             // the tab row is scrolled to a list (For you / Following partly or fully off screen): not the For you page
@@ -482,11 +486,15 @@ class ForYouBlockerService : AccessibilityService() {
         }
         // memory: the tab row disappears when the header scrolls away, but the active tab cannot change meanwhile
         val tabRowSeen = bounds != null || followingBounds != null
-        if (idsKnown && !onHome) lastTab = null                       // left the Home page: forget
-        else if (liveShowing != null && (tabRowSeen || lastTab == null)) lastTab = liveShowing
+        if (idsKnown && !onHome) { lastTab = null; lastKind = 0 }      // left the Home page: forget
+        else if (liveShowing != null && (tabRowSeen || lastTab == null)) { lastTab = liveShowing; lastKind = judgeKind }
         val forYouShowing: Boolean? =
             if (liveShowing == null && !tabRowSeen && onHome && lastTab != null) lastTab.also { lastJudge = "remembered (header scrolled away): ${if (it == true) "For you" else "other tab"}" }
             else liveShowing
+        val remembered = liveShowing == null && !tabRowSeen && onHome && lastTab != null
+        val followingNow = if (remembered) lastKind == 2 else judgeKind == 2
+        // the pages we black out and redirect away from: For you, and (option) Following too
+        val blocked: Boolean? = if (blockFollowing() && forYouShowing == false && followingNow) true.also { lastJudge = "Following (blocked too): $lastJudge" } else forYouShowing
         if (now - lastDumpAt > DUMP_EVERY_MS) {      // keep a readable copy of what X shows, for the in-app report
             lastDumpAt = now
             lastReport = "For you tab found: ${forYou != null}\n" +
@@ -500,10 +508,10 @@ class ForYouBlockerService : AccessibilityService() {
         val headerOn = followingBounds != null && followingBounds.top >= 0
 
         val pageName = ids.filter { it.isNotEmpty() && it[0].isUpperCase() || it.startsWith("scaffold") }.joinToString("+").ifEmpty { "?" }
-        val traceKey = "$pageName|$forYouShowing|$lastJudge|${now < openUntil}|${now < notifUntil}|${bounds != null}|${followingBounds != null}"
+        val traceKey = "$pageName|$forYouShowing|$blocked|$lastJudge|${now < openUntil}|${now < notifUntil}|${bounds != null}|${followingBounds != null}"
         if (traceKey != lastTraceKey) {
             lastTraceKey = traceKey
-            log(trace, "state: page=$pageName forYou=${forYouShowing ?: "unknown"} judge=[$lastJudge] opening=${now < openUntil} notif=${now < notifUntil} tabs=${bounds != null}/${followingBounds != null}")
+            log(trace, "state: page=$pageName forYou=${forYouShowing ?: "unknown"} blocked=${blocked ?: "unknown"} judge=[$lastJudge] opening=${now < openUntil} notif=${now < notifUntil} tabs=${bounds != null}/${followingBounds != null}")
         }
 
         // opened from a notification: leave X alone for a few seconds; if it lands on the home page, go to the Notifications tab (option)
@@ -530,8 +538,8 @@ class ForYouBlockerService : AccessibilityService() {
         }
 
         // black screen: only while the For you page is showing (or, just after X opened, while we cannot tell yet)
-        if (forYouShowing == false) openRedirectPending = false      // X opened straight on Following: nothing to do
-        if (now >= holdOffUntil) coverNow(black() && (forYouShowing == true || (opening && forYouShowing == null && now - openedAt >= OPEN_GRACE_MS)))
+        if (blocked == false) openRedirectPending = false      // X opened straight on a page that is not blocked: nothing to do
+        if (now >= holdOffUntil) coverNow(black() && (blocked == true || (opening && blocked == null && now - openedAt >= OPEN_GRACE_MS)))
 
         setCoversTouchable(headerOn)
         if (forYouShowing == true && bounds != null) fitTabCover(bounds, followingBounds)      // only the For you tab itself is hidden, Following and the lists stay visible
@@ -539,14 +547,14 @@ class ForYouBlockerService : AccessibilityService() {
         // redirect
         if (redirectOn()) {
             if (openRedirectPending && !opening) {      // the opening time is over
-                if (forYouShowing == false) openRedirectPending = false
+                if (blocked == false) openRedirectPending = false
                 else if (headerOn) {
                     openRedirectPending = false
                     redirectNow(now)
                 }
             } else if (!opening) {
-                if (forYouShowing == true && redirectAt == 0L && now >= holdOffUntil) redirectAt = now + backMs()      // landed on For you
-                if (forYouShowing == false) redirectAt = 0L
+                if (blocked == true && redirectAt == 0L && now >= holdOffUntil) redirectAt = now + backMs()      // landed on a blocked page
+                if (blocked == false) redirectAt = 0L
                 if (redirectAt != 0L && now >= redirectAt && headerOn) redirectNow(now)
             }
         } else {
@@ -566,7 +574,7 @@ class ForYouBlockerService : AccessibilityService() {
     private fun redirectNow(now: Long) {
         redirectAt = 0L
         holdOffUntil = now + HOLD_OFF_MS
-        tapFollowing()
+        if (blockFollowing()) tapNotifications() else tapFollowing()      // Following is blocked too: leave the feed for Notifications
         handler.postDelayed(hideStartCover, AFTER_TAP_MS)      // show the screen again once Following is up
     }
 
@@ -595,16 +603,16 @@ class ForYouBlockerService : AccessibilityService() {
             val d = dFy - dFo
             lastJudge = "extra width For you=$dFy Following=$dFo"
             return when {
-                d > TAB_WIDTH_MARGIN -> true
-                d < -TAB_WIDTH_MARGIN -> false
+                d > TAB_WIDTH_MARGIN -> true.also { judgeKind = 1 }
+                d < -TAB_WIDTH_MARGIN -> false.also { judgeKind = 2 }
                 else -> false      // neither tab carries the arrow: a list tab is the active one
             }
         }
         val d = fy.width() - fo.width()
         lastJudge = "tab widths differ by $d (text not separate)"
         return when {
-            d > TAB_WIDTH_MARGIN -> true
-            d < -TAB_WIDTH_MARGIN -> false
+            d > TAB_WIDTH_MARGIN -> true.also { judgeKind = 1 }
+            d < -TAB_WIDTH_MARGIN -> false.also { judgeKind = 2 }
             else -> null
         }
     }
@@ -822,6 +830,7 @@ class ForYouBlockerService : AccessibilityService() {
         const val KEY_OPEN_SECONDS = "open_seconds"
         const val KEY_BACK_SECONDS = "back_seconds"
         const val KEY_NOTIF_GO = "notif_go"
+        const val KEY_BLOCK_FOLLOWING = "block_following"
         const val KEY_FEEDBACK = "feedback"
         const val FEEDBACK_FILE = "feedback.txt"
         const val FEEDBACK_MAX_BYTES = 300_000L

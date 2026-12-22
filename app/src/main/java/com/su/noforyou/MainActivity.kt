@@ -64,6 +64,7 @@ class MainActivity : Activity() {
         layout.addView(toggle("Black screen (hides the For You page)", ForYouBlockerService.KEY_BLACK))
         layout.addView(toggle("Redirect to Following", ForYouBlockerService.KEY_REDIRECT))
         layout.addView(toggle("Feedback buttons over X (tap when the black is right or wrong)", ForYouBlockerService.KEY_FEEDBACK))
+        layout.addView(toggle("Black out Following too, and send me to Notifications instead of Following", ForYouBlockerService.KEY_BLOCK_FOLLOWING))
         layout.addView(toggle("Opened from a notification: don't black out; if X lands on the home page, go to Notifications", ForYouBlockerService.KEY_NOTIF_GO))
         layout.addView(picker(
             { "After opening X, wait $it s, then go to Following" },
